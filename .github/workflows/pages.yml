@@ -5,7 +5,7 @@
 #   variable API_BASE   dirección del Worker (https://transmi-live.<subdominio>.workers.dev)
 #   variable SITE_URL   dirección publicada (opcional; por defecto https://<usuario>.github.io/<repo>/)
 # y Pages con «GitHub Actions» como fuente. Se lanza a mano o a diario, después de que el paquete
-# se regenera (≈ 04:20 de Bogotá).
+# se regenera (≈ 04:20 de Bogotá; a veces también de día, y la descarga se valida por eso).
 name: Publicar en Pages
 
 on:
@@ -60,7 +60,17 @@ jobs:
         env:
           GTFS_URL: ${{ secrets.GTFS_URL }}
         run: |
-          curl -sfL --retry 3 -o "$RUNNER_TEMP/gtfs.zip" "$GTFS_URL"
+          # El paquete a veces se regenera de día; si la descarga coincide con el reemplazo llega
+          # incompleto (sin directorio central). Se comprueba el zip y se reintenta con pausas.
+          for i in 1 2 3 4 5 6; do
+            if curl -sfL --retry 3 -o "$RUNNER_TEMP/gtfs.zip" "$GTFS_URL" &&
+               python3 -c 'import sys,zipfile; sys.exit(zipfile.ZipFile(sys.argv[1]).testzip() is not None)' "$RUNNER_TEMP/gtfs.zip" 2>/dev/null; then
+              break
+            fi
+            test "$i" -lt 6 || { echo "::error::El paquete GTFS no llegó completo en 6 intentos"; exit 1; }
+            echo "::warning::El paquete GTFS llegó incompleto (intento $i); nuevo intento en 2 min"
+            sleep 120
+          done
           python3 tools/build_data.py "$RUNNER_TEMP/gtfs.zip"
       - name: Paquete de la red para la app
         env:
