@@ -6,7 +6,8 @@
   <https://www.openstreetmap.org/copyright>
 - **OpenStreetMap, calzada de la troncal** — ejes de la calzada exclusiva por sentido, edificios y
   plataformas de las estaciones, puentes y deprimidos (`data/curated/busway.json`, derivado de OSM y
-  bajo ODbL; importado de los datos curados del simulador con `tools/import_busway.py`).
+  bajo ODbL; importado de los datos curados del simulador con `tools/import_busway.py` y puesto al
+  día por zonas con OSM directo, `tools/import_osm.py`: la Av. 68, con corte al 17 dic. 2026).
 - **Ejes de los corredores troncales** — una línea por corredor sobre el separador, curados y
   verificados contra el servicio vigente (`data/curated/corridors.json`).
 - **Letra de troncal por estación** — donde los códigos de vagón no la traen (casi toda la Caracas

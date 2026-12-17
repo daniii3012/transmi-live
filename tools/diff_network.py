@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from collections import defaultdict
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -97,7 +98,8 @@ def label(r: dict) -> str:
     return f"{r['code']} hacia {r['dest']}"
 
 
-def diff(a: Net, b: Net, day: str) -> tuple[list[dict], dict[str, str]]:
+def diff(a: Net, b: Net, day: str, first_open: set[str] = frozenset()) -> tuple[list[dict], dict[str, str]]:
+    """`first_open`: estaciones que llegaron cerradas y nunca han tenido rutas (abren, no reabren)."""
     entries: list[dict] = []
     aliases: dict[str, str] = {}
 
@@ -168,7 +170,8 @@ def diff(a: Net, b: Net, day: str) -> tuple[list[dict], dict[str, str]]:
             continue
         if bool(old.get('closed')) != bool(s.get('closed')):
             kind = 'station-closed' if s.get('closed') else 'station-open'
-            entries.append({'date': day, 'kind': kind, 'station': sid, 'text': f"{'Cierra' if s.get('closed') else 'Reabre'} la estación {name}"})
+            verb = 'Cierra' if s.get('closed') else 'Abre' if sid in first_open else 'Reabre'
+            entries.append({'date': day, 'kind': kind, 'station': sid, 'text': f"{verb} la estación {name}"})
         oldname = old.get('short') or old['name']
         if oldname != name:
             entries.append({'date': day, 'kind': 'station-renamed', 'station': sid, 'text': f"La estación {oldname} ahora se llama {name}", 'before': oldname})
@@ -206,7 +209,14 @@ def run(prev: Path, new: Path, day: str | None = None, summary: Path | None = No
     # Sin red anterior (la primera publicación, o si no se pudo bajar lo publicado) no hay cambios que
     # contar: comparar contra nada daría la red entera como nueva.
     no_base = read(prev, 'network.json') is None
-    entries, aliases = ([], {}) if same_data or no_base else diff(Net(prev), Net(new), day)
+    # Estaciones que llegaron cerradas al GTFS y no han abierto (la Av. 68 llegó así semanas antes): al
+    # abrir, «Abre», no «Reabre».
+    seen = defaultdict(set)
+    for e in hist.get('entries', []):
+        if e.get('station'):
+            seen[e['station']].add(e['kind'])
+    first_open = {sid for sid, kinds in seen.items() if 'station-new' in kinds and not kinds & {'station-open', 'station-closed'}}
+    entries, aliases = ([], {}) if same_data or no_base else diff(Net(prev), Net(new), day, first_open)
     entries.sort(key=lambda e: (SYS_ORDER.get(e.get('sys', ''), -1), e['kind'], e.get('code', ''), e['text']))
 
     cut = (date.fromisoformat(day) - timedelta(days=KEEP_DAYS)).isoformat()

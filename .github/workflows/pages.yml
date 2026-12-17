@@ -43,7 +43,7 @@ jobs:
           test -n "$GTFS_URL" || { echo "::error::Falta el secreto GTFS_URL"; exit 1; }
           test -n "$API_BASE" || { echo "::error::Falta la variable API_BASE"; exit 1; }
       - name: Pruebas de las herramientas de datos
-        run: python3 tools/test_busway.py && python3 tools/test_diff.py && python3 tools/test_fleet.py && python3 tools/test_app_db.py
+        run: python3 tools/test_busway.py && python3 tools/test_diff.py && python3 tools/test_fleet.py && python3 tools/test_osm.py && python3 tools/test_app_db.py
       - name: Datos publicados (para comparar)
         env:
           SITE_URL: ${{ vars.SITE_URL }}

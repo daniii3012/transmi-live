@@ -247,6 +247,92 @@ def bridge_structures(busway, roads=None):
     return out
 
 
+def works_pending(works, busway, near_m: float = 5.0, min_m: float = 40.0):
+    """Lo que sigue en obra de cada troncal del modo de obras (troncales_obra.json): se quitan los tramos
+    que ya corren sobre la calzada en operación de OSM (busway.json, `building` falso), a ≤ `near_m` de un
+    carril del mismo sentido y al mismo nivel (a nivel, en puente o en deprimido: un puente en obra sobre
+    la calzada que ya opera, en Puente Aranda, sigue en obra). Así un tramo que abre sale del modo de obras
+    al actualizar OSM (tools/import_osm.py) sin tocar la lista curada: el deprimido de las Américas con la
+    68, el 19 dic. 2026. Solo cuentan los tramos cubiertos de `min_m` o más (no los empalmes con la troncal
+    que opera), y los restos sin cubrir de menos de `min_m` se descartan; una obra sin tramos ni áreas deja
+    de dibujarse. Devuelve las obras que quedan y los metros quitados por obra."""
+    sign = lambda v: (v > 0) - (v < 0)
+    level_of = {st['id']: sign(st.get('level') or 0) for st in busway['structures'] if st['kind'] in ('bridge', 'tunnel')}
+    G = 25.0
+    grid = defaultdict(list)
+    for l in busway['lanes']:
+        if l.get('building'):
+            continue
+        lv = level_of.get(l['id'], 0)
+        m = [xy(lo, la) for lo, la in l['c']]
+        for (ax, ay), (bx, by) in zip(m, m[1:]):
+            L = math.hypot(bx - ax, by - ay)
+            if L < 1e-6:
+                continue
+            u = ((bx - ax) / L, (by - ay) / L)
+            for x, y in densify([(ax, ay), (bx, by)], 2.0):
+                grid[(int(x // G), int(y // G))].append((x, y, u, lv))
+
+    def covered(x, y, u, lv) -> bool:
+        gx, gy = int(x // G), int(y // G)
+        for i in (-1, 0, 1):
+            for j in (-1, 0, 1):
+                for a, b, v, lw in grid.get((gx + i, gy + j), ()):
+                    # Mismo nivel y mismo sentido (no el carril de enfrente; `u` nulo: punto suelto).
+                    if lw == lv and (x - a) ** 2 + (y - b) ** 2 <= near_m * near_m and (u is None or u[0] * v[0] + u[1] * v[1] > 0.7):
+                        return True
+        return False
+
+    def runs_of(flags, pts):
+        """Tramos consecutivos (valor, desde, hasta) con su largo en metros."""
+        out = []
+        for k, f in enumerate(flags):
+            if out and out[-1][0] == f:
+                out[-1][2] = k
+            else:
+                out.append([f, k, k])
+        return [(f, a, b, sum(math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1]) for i in range(max(0, a - 1), b)))
+                for f, a, b in out]
+
+    out, removed = [], {}
+    for w in works:
+        ways, gone = [], 0.0
+        for way in w['ways']:
+            m = [xy(lo, la) for lo, la in way['points']]
+            pts = densify(m, 5.0)
+            if len(pts) < 2:
+                ways.append(way)
+                continue
+            lv = sign(way.get('level') or 0)
+            flags = []
+            for k, (x, y) in enumerate(pts):
+                a, b = pts[max(0, k - 1)], pts[min(len(pts) - 1, k + 1)]
+                L = math.hypot(b[0] - a[0], b[1] - a[1])
+                flags.append(covered(x, y, ((b[0] - a[0]) / L, (b[1] - a[1]) / L) if L else None, lv))
+            # Un tramo cubierto corto es un empalme con la troncal que opera: sigue en obra.
+            for f, a, b, L in runs_of(flags, pts):
+                if f and L < min_m:
+                    flags[a:b + 1] = [False] * (b + 1 - a)
+            if not any(flags):
+                ways.append(way)
+                continue
+            run = []
+            for k, f in enumerate(flags + [True]):
+                if not f:
+                    run.append(pts[k])
+                    continue
+                if len(run) >= 2 and sum(math.hypot(q[0] - p[0], q[1] - p[1]) for p, q in zip(run, run[1:])) >= min_m:
+                    keep = simplify(run, 0.3)
+                    ways.append({**way, 'points': [[round(run[i][0] / KX, 7), round(run[i][1] / KY, 7)] for i in keep]})
+                run = []
+            gone += sum(math.hypot(q[0] - p[0], q[1] - p[1]) for (p, q), f in zip(zip(pts, pts[1:]), flags) if f)
+        if gone:
+            removed[w['id']] = round(gone)
+        if ways or w.get('areas'):
+            out.append({**w, 'ways': ways})
+    return out, removed
+
+
 def drop_zones(pieces, zones):
     """Quita las piezas (ya codificadas) de las zonas curadas sin 3D (`zonas_sin_3d` de
     structure_overrides.json): las que tienen un vértice en el círculo y, por sus empalmes en alto
@@ -385,20 +471,38 @@ def _elevate(busway, sign):
         ends[key(c[-1])].append(c[::-1])
 
     def walk(start, R):
+        """La rampa de fuera: `R` m por el carril que sigue desde `start` (el más largo de los que salen) y,
+        si ese carril se acaba antes, por el que continúa en el mismo sentido (giro de menos de 35°, sin
+        entrar a otra estructura). Antes se quedaba en el primer carril: la salida oeste del deprimido de
+        las Américas con la 68 sale por un empalme de 40 m y la rampa terminaba a 4 m bajo la calle."""
         cands = ends.get(key(start)) or []
         if not cands:
             return None
         c = max(cands, key=lambda q: len(q))
-        out, acc = [c[0]], 0.0
-        for a, b in zip(c, c[1:]):
-            l = math.hypot(b[0] - a[0], b[1] - a[1])
-            if acc + l >= R:
-                f = (R - acc) / l
-                out.append((a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f))
+        out, acc, seen = [c[0]], 0.0, set()
+        while True:
+            seen.add(id(c))
+            for a, b in zip(c, c[1:]):
+                l = math.hypot(b[0] - a[0], b[1] - a[1])
+                if acc + l >= R:
+                    f = (R - acc) / l
+                    out.append((a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f))
+                    return out
+                out.append(b)
+                acc += l
+            (ax, ay), (bx, by) = out[-2], out[-1]
+            la = math.hypot(bx - ax, by - ay) or 1e-9
+            best = None
+            for q in ends.get(key(out[-1])) or []:
+                if id(q) in seen or len(q) < 2:
+                    continue
+                lq = math.hypot(q[1][0] - q[0][0], q[1][1] - q[0][1]) or 1e-9
+                cos = ((bx - ax) * (q[1][0] - q[0][0]) + (by - ay) * (q[1][1] - q[0][1])) / (la * lq)
+                if cos > 0.82 and (best is None or cos > best[0]):
+                    best = (cos, q)
+            if not best:
                 return out
-            out.append(b)
-            acc += l
-        return out
+            c = best[1]  # (el mismo carril al revés no pasa: gira 180°)
 
     # Uniones entre tramos de distinto nivel (un acceso de nivel 1 que llega a una glorieta de nivel 2, una
     # trinchera de 3 m que entra a un túnel de 5,5 m): la cota en la unión es la del más bajo, y el más alto
@@ -1669,6 +1773,12 @@ def main():
     cur = ROOT / 'data' / 'curated' / 'corridors.json'
     if cur.exists():
         segs = json.loads(cur.read_text())['segments']
+        # Ejes de un corredor que aún no abre (`opens_with`: sus estaciones): salen cuando alguna tiene rutas.
+        open_ids = {st['id'] for st in stations if st.get('routes')}
+        waiting = [sg for sg in segs if sg.get('opens_with') and not open_ids & set(sg['opens_with'])]
+        if waiting:
+            log(f"guía de troncal: {len(waiting)} ejes en espera de apertura ({', '.join(sorted({sg['z'] for sg in waiting}))})")
+        segs = [{k: v for k, v in sg.items() if k != 'opens_with'} for sg in segs if sg not in waiting]
         # Los ejes vienen con vértices cada ~90 m: a nivel de calle las curvas (glorietas, giros) se
         # veían como cuerdas. Chaikin (3 pasadas) las redondea; la simplificación a 0,5 m quita los
         # puntos que sobran en las rectas.
@@ -1688,6 +1798,15 @@ def main():
         # A nivel de calle (z ≥ 15,5) la guía es la calzada exclusiva de OSM: la página la carga solo al
         # acercarse.
         write('lanes.json', {'v': 1, 'hash': digest, 'scale': E6, 'license': busway.get('license'), 'lanes': lanes_out})
+    # Modo de obras: lo que sigue en obra (la página lo carga solo al encender la capa).
+    tw_p = ROOT / 'data' / 'curated' / 'troncales_obra.json'
+    if tw_p.exists():
+        tw = json.loads(tw_p.read_text())
+        if busway:
+            tw['works'], gone = works_pending(tw['works'], busway)
+            if gone:
+                log('modo de obras: tramos ya en operación (OSM) fuera: ' + ', '.join(f'{k} {v} m' for k, v in gone.items()))
+        write('troncales_obra.json', {'v': 1, 'hash': digest, **tw})
     if busway:
         # Puentes de la troncal para el 3D (estructura y altura de los buses): solo con la vista 3D.
         rb_p = ROOT / 'data' / 'curated' / 'road_bridges.json'
@@ -1844,14 +1963,16 @@ def main():
     changes = diff_network.run(prev, out, summary=summary)
     today = [e for e in changes['entries'] if e['date'] == changes['updated']]
     log(f"cambios en la red: {len(today)} hoy, {len(changes['entries'])} en 60 días, {len(changes['aliases'])} alias de ids")
-    new_st = {e['station'] for e in today if e['kind'] == 'station-new'}
+    # Estaciones nuevas y las que abren (existían cerradas: la Av. 68 llegó así al GTFS días antes de abrir).
+    new_st = {e['station']: e['kind'] for e in today if e['kind'] in ('station-new', 'station-open')}
     for s in stations:
         if s['id'] not in new_st or s['kind'] == 'cable' or s.get('prov') or s.get('closed'):
             continue  # las provisionales y las cerradas no se modelan
+        what = 'nueva' if new_st[s['id']] == 'station-new' else 'que abre'
         if not s.get('fp'):
-            review.append(f"Estación nueva sin huella: {s['name']} (revisar en OSM y `tools/import_busway.py`).")
+            review.append(f"Estación {what} sin huella: {s['name']} (revisar en OSM y `tools/import_osm.py`).")
         if not letters_of.get(s['id']) and s.get('routes'):
-            review.append(f"Estación nueva sin letra de troncal: {s['name']} (`data/curated/station_corridors.json`).")
+            review.append(f"Estación {what} sin letra de troncal: {s['name']} (`data/curated/station_corridors.json`).")
     # Rutas troncales fuera de los ejes curados: un corredor nuevo o ejes desactualizados.
     if cur.exists():
         G = 50.0

@@ -73,6 +73,18 @@ class DiffTests(unittest.TestCase):
         self.assertIn('Cierra la estación Beta', texts)
         self.assertIn('La estación Gama ahora se llama Gamma', texts)
 
+    def test_estacion_que_llego_cerrada_abre_y_la_cerrada_reabre(self):
+        # «x» llegó cerrada al GTFS (como la Av. 68) y nunca abrió: «Abre». «b» cerró por obras: «Reabre».
+        st_a = dict(ST, b=('Beta', True), x=('Equis', True))
+        build(self.tmp / 'a', {'1': ('B74', 'Norte', ['a'])}, st_a, '2026-12-18', 'h1')
+        hist = [{'date': '2026-11-12', 'kind': 'station-new', 'station': 'x', 'text': 'Nueva estación Equis'},
+                {'date': '2026-11-20', 'kind': 'station-closed', 'station': 'b', 'text': 'Cierra la estación Beta'}]
+        (self.tmp / 'a' / 'changes.json').write_text(json.dumps({'v': 1, 'updated': '2026-12-18', 'entries': hist, 'aliases': {}}))
+        build(self.tmp / 'b', {'1': ('B74', 'Norte', ['a'])}, dict(ST, x=('Equis', False)), '2026-12-19', 'h2')
+        texts = [e['text'] for e in dn.run(self.tmp / 'a', self.tmp / 'b')['entries'] if e['date'] == '2026-12-19']
+        self.assertIn('Abre la estación Equis', texts)
+        self.assertIn('Reabre la estación Beta', texts)
+
     def test_alias_encadenados_e_historial(self):
         build(self.tmp / 'a', {'1': ('B74', 'Norte', ['a', 'b'])}, ST, '2026-11-01', 'h1')
         build(self.tmp / 'b', {'2': ('B74', 'Norte', ['a', 'b']), '5': ('C15', 'Suba', ['c'])}, ST, '2026-11-02', 'h2')

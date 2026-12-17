@@ -1,5 +1,4 @@
 import type { FilterSpecification, Map as MLMap, GeoJSONSource } from 'maplibre-gl';
-import obrasUrl from '../../data/curated/troncales_obra.json?url';
 import { KX, KY } from '../domain/geo';
 import type { Theme } from '../app/theme';
 import { M, type Mesh, type P2 } from './mesh';
@@ -8,6 +7,8 @@ import { M, type Mesh, type P2 } from './mesh';
  * Modo de obras (H7): las troncales en construcción que ninguna ruta usa todavía (Av. 68, Séptima,
  * Soacha fases II y III, la intersección de Puente Aranda en la Calle 13), apagado por defecto (Capas).
  * Datos: tools/import_obras.py, desde el simulador (trazado de OSM; estado, avance y fuente de cada obra).
+ * La compilación diaria (build_data.py) quita los tramos que OSM ya da en operación y publica lo que
+ * sigue en obra en `data/troncales_obra.json`.
  *
  * - En el mapa: el trazado punteado donde falta y continuo donde ya está construido, el contorno de las
  *   áreas (Portal El Vínculo) y un rótulo por obra con su estado y avance.
@@ -33,7 +34,7 @@ let loaded = false;
 const want = { on: false };
 
 export function loadObras(): Promise<Works> {
-  data ??= fetch(obrasUrl).then((r) => { if (!r.ok) throw new Error(String(r.status)); return r.json(); }).catch((e) => { data = null; throw e; });
+  data ??= fetch(`${import.meta.env.BASE_URL}data/troncales_obra.json`, { cache: 'no-cache' }).then((r) => { if (!r.ok) throw new Error(String(r.status)); return r.json(); }).catch((e) => { data = null; throw e; });
   return data;
 }
 
