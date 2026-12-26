@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { app } from '../app/store.svelte';
   import { go } from '../app/router';
   import { arrivals } from './derive';
@@ -6,7 +7,9 @@
   import { meters, ago } from '../domain/time';
   import { SYSTEM_ORDER, type Route } from '../domain/types';
   import RouteBadge from './RouteBadge.svelte';
-  import { legAtStop } from '../domain/legs';
+  import { legAtStop, allCodes } from '../domain/legs';
+  import { backup, stopKey, type StopQuery } from '../live/backup.svelte';
+  import { sameDest } from '../live/backupResolve';
   import Back from './Back.svelte';
   import Star from './Star.svelte';
   import AlertList from './AlertList.svelte';
@@ -36,8 +39,48 @@
     return all.filter((a) => { const n = per.get(a.route.id) ?? 0; per.set(a.route.id, n + 1); return n < 2; }).slice(0, 12);
   });
 
+  /**
+   * Llegadas que anuncia el servicio por paradero (solo con appid y UUID guardados y la fuente elegida
+   * aquí): la estación por su id, el paradero zonal por su código. Si el servicio falla, no reconoce el
+   * lugar o no anuncia nada, siguen las estimadas con una nota.
+   */
+  const query = $derived.by((): StopQuery | null => {
+    if (station) return /^\d{3,6}$/.test(station.id) ? { estacion: station.id } : null;
+    return stop?.code && /^[A-Za-z0-9]{2,12}$/.test(stop.code) ? { paradero: stop.code } : null;
+  });
+  const official = $derived(!!backup.creds && backup.stopSource === 'paradero' && !!query);
   $effect(() => {
-    const ids = (next ?? []).slice(0, 6).map((a) => a.bus.id);
+    void app.now;
+    const q = query;
+    if (official) untrack(() => backup.tickStop(q));
+  });
+  /** Ruta de nuestra red para cada llegada anunciada: su id del GTFS (o su alias) o, si no, la de este
+   * lugar con ese código y destino. */
+  const announced = $derived.by(() => {
+    const a = backup.announced;
+    if (!official || !query || !a || a.key !== stopKey(query) || backup.stopStatus !== 'ok') return null;
+    return a.list.map((x, k) => {
+      const code = x.code.toUpperCase();
+      const rid = net.resolveRoute(x.route);
+      const route = (rid ? net.routes.get(rid) : undefined)
+        ?? routes.find((r) => allCodes(r).includes(code) && sameDest(r.dest, x.dest))
+        ?? routes.find((r) => allCodes(r).includes(code));
+      return { ...x, k, route };
+    });
+  });
+  const useAnnounced = $derived(!!announced?.length && backup.status !== 'rejected' && backup.status !== 'blocked');
+  const sourceNote = $derived.by(() => {
+    if (!official) return '';
+    if (backup.status === 'rejected') return 'El servicio rechazó las credenciales: se muestran las llegadas estimadas.';
+    if (backup.status === 'blocked') return 'El servicio rechazó o limitó las consultas: se muestran las llegadas estimadas.';
+    if (backup.stopStatus === 'unavailable') return 'El servicio por paradero no responde: se muestran las llegadas estimadas mientras tanto.';
+    if (announced && backup.announced?.nocode) return 'El servicio por paradero no reconoce este lugar: se muestran las llegadas estimadas.';
+    if (announced && !announced.length) return 'El servicio por paradero no anuncia llegadas ahora: se muestran las estimadas.';
+    return '';
+  });
+
+  $effect(() => {
+    const ids = useAnnounced ? [] : (next ?? []).slice(0, 6).map((a) => a.bus.id);
     ctl?.setArriving(ids);
     return () => ctl?.setArriving([]);
   });
@@ -53,7 +96,7 @@
   });
   $effect(() => {
     void app.now;
-    if (!spotlight || !next?.length || !place) { ctl?.spotlight(null); framed = false; return; }
+    if (!spotlight || useAnnounced || !next?.length || !place) { ctl?.spotlight(null); framed = false; return; }
     const items = next.slice(0, 8).map((a) => ({ busId: a.bus.id, routeId: a.route.id, s1: a.bus.sFix + a.meters, color: a.route.color }));
     ctl?.spotlight(items, [place.lon, place.lat], !framed);
     framed = true;
@@ -82,6 +125,13 @@
   const kindLabel = $derived(station ? (station.kind === 'portal' ? 'Portal' : station.kind === 'cable' ? 'Estación de cable' : 'Estación troncal') : 'Paradero');
 </script>
 
+{#snippet spotSwitch()}
+  <button class="spot" class:on={spotlight} role="switch" aria-checked={spotlight} onclick={() => (spotlight = !spotlight)}
+    title="Deja en el mapa solo los buses que llegan, con lo que les falta">
+    <span class="sw" aria-hidden="true"></span>Resaltar en el mapa
+  </button>
+{/snippet}
+
 {#if place}
   <div class="view">
     <Back />
@@ -108,18 +158,39 @@
     {/if}
 
     <section>
-      <div class="head">
-        <span class="label">Próximas llegadas</span>
-        {#if next?.length}
-          <button class="spot" class:on={spotlight} role="switch" aria-checked={spotlight} onclick={() => (spotlight = !spotlight)}
-            title="Deja en el mapa solo los buses que llegan, con lo que les falta">
-            <span class="sw" aria-hidden="true"></span>Resaltar en el mapa
-          </button>
-        {:else}
-          <span class="label faint">estimado</span>
+      {#if backup.creds && query}
+        <div class="source">
+          <span class="label" id="fuente-llegadas">Llegadas</span>
+          <div class="seg" role="radiogroup" aria-labelledby="fuente-llegadas">
+            <button role="radio" aria-checked={backup.stopSource === 'estimadas'} class:on={backup.stopSource === 'estimadas'} onclick={() => backup.setStopSource('estimadas')}>Estimadas</button>
+            <button role="radio" aria-checked={backup.stopSource === 'paradero'} class:on={backup.stopSource === 'paradero'} onclick={() => backup.setStopSource('paradero')}>Por paradero</button>
+          </div>
+        </div>
+        {#if sourceNote}<p class="small faint note" role="status">{sourceNote}</p>{/if}
+        {#if !useAnnounced && next?.length}
+          <div class="head end">{@render spotSwitch()}</div>
         {/if}
-      </div>
-      {#if next === null}
+      {:else}
+        <div class="head">
+          <span class="label">Próximas llegadas</span>
+          {#if next?.length}{@render spotSwitch()}{:else}<span class="label faint">estimado</span>{/if}
+        </div>
+      {/if}
+      {#if useAnnounced && announced}
+        <ul class="arrivals">
+          {#each announced.slice(0, 12) as a (a.k)}
+            {@const leg = a.route ? legOn(a.route, a.stop) : null}
+            <li>
+              <button onclick={() => a.route && go({ kind: 'route', id: a.route.id })} disabled={!a.route}>
+                <RouteBadge route={a.route} code={leg?.c ?? a.code} />
+                <span class="dest">{leg?.d ?? a.route?.dest ?? a.dest}{#if a.m >= 0}<span class="faint">&nbsp;· {meters(a.m)}</span>{/if}</span>
+                <span class="eta num" class:soon={a.min <= 1}>{a.min <= 1 ? 'llegando' : `${a.min} min`}</span>
+              </button>
+            </li>
+          {/each}
+        </ul>
+        <p class="faint delay">Tiempos y distancias que anuncia el servicio por paradero, consultado con las credenciales guardadas en Configuración.</p>
+      {:else if next === null}
         <p class="faint small">Calculando…</p>
       {:else if next.length === 0}
         <p class="faint small">{app.poll.status === 'stale' || app.poll.status === 'error' ? 'Sin lecturas recientes de los buses: no hay llegadas que estimar.' : 'Ningún bus en camino hacia aquí en este momento.'}</p>
@@ -184,6 +255,7 @@
   .sponsor { margin: 2px 0 0; font-size: var(--fs-small); }
   .notice { margin: 0; padding: var(--sp-3); border: 1px solid var(--line-2); border-left: 2px solid var(--warn); font-size: var(--fs-small); color: var(--fg-1); }
   .head { display: flex; justify-content: space-between; margin-bottom: var(--sp-2); }
+  .head.end { justify-content: flex-end; }
   .small { font-size: var(--fs-small); margin: 0; }
   ul { list-style: none; margin: 0; padding: 0; }
   .spot { display: inline-flex; align-items: center; gap: var(--sp-2); height: 24px; padding: 0 var(--sp-2); font-family: var(--font-mono); font-size: var(--fs-label); letter-spacing: 0.06em; text-transform: uppercase; color: var(--fg-2); border: 1px solid var(--line-2); }
@@ -206,4 +278,12 @@
   .pname { font-family: var(--font-mono); font-size: var(--fs-label); color: var(--fg-1); line-height: 18px; }
   .pbadges { display: flex; flex-wrap: wrap; gap: 4px; }
   .delay { margin: var(--sp-3) 0 0; font-size: var(--fs-label); line-height: 1.5; }
+  .source { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3); margin-bottom: var(--sp-3); }
+  .seg { display: grid; grid-template-columns: 1fr 1fr; border: 1px solid var(--line-2); }
+  .seg button { height: 28px; padding: 0 var(--sp-3); font-size: var(--fs-small); color: var(--fg-1); }
+  .seg button + button { border-left: 1px solid var(--line-2); }
+  .seg button:hover { color: var(--fg-0); }
+  .seg button.on { background: var(--fg-0); color: var(--bg-1); }
+  .note { margin: calc(-1 * var(--sp-2)) 0 var(--sp-3); }
+  .arrivals li button:disabled { cursor: default; }
 </style>

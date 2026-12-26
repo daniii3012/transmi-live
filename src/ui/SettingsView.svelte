@@ -36,6 +36,7 @@
       case 'ready': return 'Credenciales guardadas. El respaldo se usa cuando el alimentador se detiene o no trae buses de la ruta abierta.';
       case 'active': return `Respaldo en uso: ${backup.codes.join(', ')}${backup.at ? ` · ${fmtHMS(backup.at).slice(0, 5)}` : ''}.`;
       case 'rejected': return 'El servicio rechazó las credenciales. Respaldo detenido hasta cambiarlas.';
+      case 'blocked': return 'El servicio rechazó o limitó las consultas. Respaldo detenido hasta cambiar las credenciales o recargar la página.';
       case 'unavailable': return 'Servicio por ruta no disponible por ahora; se reintenta solo.';
     }
   });
@@ -90,7 +91,9 @@
     </p>
     <p class="small">
       Con las dos guardadas, la ficha de cada ruta permite elegir de dónde salen sus posiciones: del GTFS
-      (con este respaldo cuando falla) o siempre del servicio por ruta.
+      (con este respaldo cuando falla) o siempre del servicio por ruta. La ficha de cada estación y de
+      cada paradero permite elegir sus próximas llegadas: estimadas con las posiciones o las que anuncia
+      el servicio por paradero.
     </p>
     <p class="small faint">
       Se guardan solo en este navegador. El servidor intermedio las reenvía al servicio en cada consulta

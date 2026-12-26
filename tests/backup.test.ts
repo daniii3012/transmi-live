@@ -131,6 +131,7 @@ describe('respaldo: fuente «por ruta» elegida en la ficha de la ruta', () => {
   });
   afterEach(() => {
     backup.setSource('gtfs');
+    backup.setStopSource('estimadas');
     backup.clear();
     vi.unstubAllGlobals();
   });
@@ -201,5 +202,72 @@ describe('respaldo: fuente «por ruta» elegida en la ficha de la ruta', () => {
     expect(calls).toBe(1); // en pausa: 5 min
     backup.tick(tnet, f, now / 1000, [target], true, now + 301_000);
     await vi.waitFor(() => expect(calls).toBe(2));
+  });
+
+  it('403 o 429 del servicio: se detiene (sin reintentos) hasta cambiar las credenciales', async () => {
+    for (const code of [403, 429]) {
+      let calls = 0;
+      vi.stubGlobal('fetch', async () => { calls++; return new Response('{"error":"x"}', { status: code, headers: { 'retry-after': '600' } }); });
+      backup.save(creds);
+      backup.setSource('ruta');
+      const f = new Fleet(tnet);
+      const now = Date.now();
+      backup.tick(tnet, f, now / 1000, [target], true, now);
+      await vi.waitFor(() => expect(backup.status).toBe('blocked'));
+      backup.tick(tnet, f, now / 1000, [target], true, now + 3_600_000);
+      backup.tickStop({ estacion: '5101' }, now + 3_600_000);
+      await Promise.resolve();
+      expect(calls).toBe(1);
+      backup.save(creds); // credenciales guardadas de nuevo: vuelve a intentar
+      expect(backup.status).toBe('ready');
+    }
+  });
+
+  it('llegadas por paradero: solo con esa fuente; el lugar abierto cada 30 s; al cambiar de lugar, enseguida', async () => {
+    const bodies: Record<string, unknown>[] = [];
+    const answer = (paradero: string) => ({ v: 1, src: 'paradero', paradero, t: 0, n: 2, route: ['12639', '12841'], code: ['5', '5'], dest: ['Av. Jiménez', 'Portal Américas'], stop: ['61658', '61652'], min: [1, 4], m: [476, 2000] });
+    vi.stubGlobal('fetch', async (u: string, init: RequestInit) => {
+      expect(String(u)).toMatch(/\/v1\/respaldo\/paradero$/);
+      const b = JSON.parse(String(init.body)) as Record<string, unknown>;
+      bodies.push(b);
+      return new Response(JSON.stringify(answer(String(b.estacion ?? b.paradero))), { status: 200 });
+    });
+    backup.save(creds);
+    const now = Date.now();
+    backup.tickStop({ estacion: '5101' }, now); // fuente «estimadas»: nada
+    await Promise.resolve();
+    expect(bodies).toHaveLength(0);
+    backup.setStopSource('paradero');
+    backup.tickStop({ estacion: '5101' }, now + 1_000);
+    await vi.waitFor(() => expect(backup.stopStatus).toBe('ok'));
+    expect(bodies[0]).toEqual({ estacion: '5101', ...creds });
+    expect(backup.announced?.key).toBe('e:5101');
+    expect(backup.announced?.list.map((a) => [a.route, a.min, a.m])).toEqual([['12639', 1, 476], ['12841', 4, 2000]]);
+    backup.tickStop({ estacion: '5101' }, now + 20_000); // antes de 30 s: no
+    await Promise.resolve();
+    expect(bodies).toHaveLength(1);
+    backup.tickStop({ paradero: '093A08' }, now + 21_000); // otro lugar: enseguida
+    await vi.waitFor(() => expect(backup.announced?.key).toBe('p:093A08'));
+    expect(bodies[1]).toEqual({ paradero: '093A08', ...creds });
+  });
+
+  it('llegadas por paradero: 401 detiene todo con credenciales rechazadas; caído = espera', async () => {
+    let status = 503;
+    let calls = 0;
+    vi.stubGlobal('fetch', async () => { calls++; return new Response('{}', { status, headers: { 'retry-after': '30' } }); });
+    backup.save(creds);
+    backup.setStopSource('paradero');
+    const now = Date.now();
+    backup.tickStop({ estacion: '5101' }, now);
+    await vi.waitFor(() => expect(backup.stopStatus).toBe('unavailable'));
+    backup.tickStop({ estacion: '5101' }, now + 31_000); // pasada la espera y los 30 s
+    await vi.waitFor(() => expect(calls).toBe(2));
+    await new Promise((r) => setTimeout(r, 10)); // que termine esa vuelta
+    status = 401;
+    backup.tickStop({ estacion: '5101' }, now + 70_000);
+    await vi.waitFor(() => expect(backup.status).toBe('rejected'));
+    backup.tickStop({ estacion: '5101' }, now + 200_000);
+    await Promise.resolve();
+    expect(calls).toBe(3);
   });
 });

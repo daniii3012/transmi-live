@@ -120,6 +120,7 @@
   const sourceNote = $derived.by(() => {
     if (!route || backup.source !== 'ruta') return '';
     if (backup.status === 'rejected') return 'El servicio por ruta rechazó las credenciales: se muestran las posiciones del GTFS.';
+    if (backup.status === 'blocked') return 'El servicio por ruta rechazó o limitó las consultas: se muestran las posiciones del GTFS.';
     if (backup.status === 'unavailable') return 'El servicio por ruta no responde: se muestran las posiciones del GTFS mientras tanto.';
     const mine = busCodes(route).map((c) => c.toUpperCase());
     if (mine.some((c) => backup.asked.includes(c)) && !mine.some((c) => backup.owned.includes(c))) return 'El servicio por ruta no trae buses de esta ruta ahora: se muestran los del GTFS.';
@@ -218,7 +219,7 @@
       <p class="notice">A esta hora la línea sale {variantNow.loop ? 'en circuito' : `hacia ${variantNow.dest}`}: <button class="link" onclick={() => go({ kind: 'route', id: variantNow.id }, true)}>{busCode(variantNow)}{variantNow.loop ? `, ${variantNow.dest} – ${variantNow.origin}` : ''}</button>.</p>
     {:else if silent}
       <p class="notice">Ningún bus de esta ruta reporta ahora, aunque el horario tiene salidas esta hora.
-        <span class="faint">El alimentador abierto no trae toda la flota en todo momento.{backup.status === 'off' ? '' : backup.status === 'rejected' ? ' El respaldo por ruta rechazó las credenciales.' : backup.status === 'unavailable' ? ' El servicio por ruta no responde por ahora.' : ' El respaldo por ruta tampoco trae buses de esta ruta por ahora.'}</span></p>
+        <span class="faint">El alimentador abierto no trae toda la flota en todo momento.{backup.status === 'off' ? '' : backup.status === 'rejected' ? ' El respaldo por ruta rechazó las credenciales.' : backup.status === 'blocked' ? ' El servicio por ruta rechazó o limitó las consultas.' : backup.status === 'unavailable' ? ' El servicio por ruta no responde por ahora.' : ' El respaldo por ruta tampoco trae buses de esta ruta por ahora.'}</span></p>
     {/if}
     {#if routeChanges.length}
       <div class="changed">
